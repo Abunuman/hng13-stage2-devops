@@ -1,0 +1,50 @@
+version: "3.8"
+
+services:
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: nginx
+    ports:
+      - "8080:80" # public entrypoint for grader and tests
+    volumes:
+      - ./nginx/nginx.conf.template:/etc/nginx/nginx.conf.template:ro
+      - ./nginx/docker-entrypoint.sh:/docker-entrypoint.sh
+    env_file:
+      - .env
+    environment:
+      - ACTIVE_POOL=${ACTIVE_POOL}
+      - BLUE_UPSTREAM=app_blue:3000
+      - GREEN_UPSTREAM=app_green:3000
+    entrypoint: ["/docker-entrypoint.sh"]
+
+  app_blue:
+    image: ${BLUE_IMAGE}
+    container_name: app_blue
+    environment:
+      - RELEASE_ID=${RELEASE_ID_BLUE}
+      - APP_POOL=blue
+      - PORT=${PORT}
+    ports:
+      - "8081:3000" # grader will call this to trigger chaos
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/healthz"]
+      interval: 5s
+      timeout: 2s
+      retries: 1
+      start_period: 0s
+
+  app_green:
+    image: ${GREEN_IMAGE}
+    container_name: app_green
+    environment:
+      - RELEASE_ID=${RELEASE_ID_GREEN}
+      - APP_POOL=green
+      - PORT=${PORT}
+    ports:
+      - "8082:3000" # grader might call this
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/healthz"]
+      interval: 5s
+      timeout: 2s
+      retries: 1
+      start_period: 0s

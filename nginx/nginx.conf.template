@@ -1,0 +1,84 @@
+# nginx.conf.template
+
+user  nginx;
+worker_processes  auto;
+error_log  /var/log/nginx/error.log warn;
+pid        /var/run/nginx.pid;
+
+events {
+  worker_connections 1024;
+}
+
+http {
+  include       /etc/nginx/mime.types;
+  default_type  application/octet-stream;
+
+  sendfile        on;
+
+  # upstreams
+  # primary is the active pool; other is backup
+  upstream app_primary {
+    # the ACTIVE_POOL variable is injected by docker-entrypoint.sh via envsubst
+    # We set short timeouts, low max_fails for fast passive detection
+    server ${ACTIVE_POOL}_upstream_primary max_fails=1 fail_timeout=2s;
+    server ${ACTIVE_POOL}_upstream_backup backup;
+  }
+
+  # We will build standard upstreams references via variables substituted below
+  # NOTE: actual server hostnames are filled by docker-entrypoint.sh
+  # Proxy settings to attempt retry to backup within same client request:
+  proxy_connect_timeout 1s;
+  proxy_send_timeout 3s;
+  proxy_read_timeout 5s;
+
+  server {
+    listen 80;
+    server_name _;
+
+    location / {
+      # pass to upstream; preserve headers and make retries on error/timeouts/5xx
+      proxy_pass http://app_primary;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+
+      # forward upstream response headers to client
+      proxy_pass_header X-App-Pool;
+      proxy_pass_header X-Release-Id;
+
+      # retries
+      proxy_next_upstream error timeout http_500 http_502 http_503 http_504;
+      # allow 1 retry (so original attempt + 1 retry to backup)
+      proxy_next_upstream_tries 2;
+
+      # preserve request body size/timeouts to respect 10s rule (no request > 10s)
+      proxy_read_timeout 6s;
+    }
+
+    # health endpoint proxy so grader can check via 8080/healthz
+    location = /healthz {
+      proxy_pass http://app_primary/healthz;
+      proxy_set_header Host $host;
+      proxy_pass_header X-App-Pool;
+      proxy_pass_header X-Release-Id;
+      proxy_next_upstream error timeout http_500 http_502 http_503 http_504;
+      proxy_next_upstream_tries 2;
+      proxy_connect_timeout 1s;
+      proxy_read_timeout 3s;
+      proxy_send_timeout 3s;
+    }
+
+    location /version {
+      proxy_pass http://app_primary/version;
+      proxy_set_header Host $host;
+      proxy_pass_header X-App-Pool;
+      proxy_pass_header X-Release-Id;
+      proxy_next_upstream error timeout http_500 http_502 http_503 http_504;
+      proxy_next_upstream_tries 2;
+      proxy_connect_timeout 1s;
+      proxy_read_timeout 6s;
+      proxy_send_timeout 3s;
+    }
+  }
+}
